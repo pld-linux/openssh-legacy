@@ -1,15 +1,289 @@
 Restore DSA (ssh-dss) support, removed upstream in 10.0.
 
 Reverse of upstream a32d28d79256 plus the --enable-dsa-keys configure knob,
-which upstream dropped in a separate commit.  Everything stays behind
-WITH_DSA, so a build without --enable-dsa-keys is unaffected.
+which upstream dropped in a separate commit.  The DSA code is behind WITH_DSA;
+what is not (KEY_DSA type mappings, ssh-dss.o) is inert without
+--enable-dsa-keys.
 
 Rebasing this against a new release: reverse-apply
-https://github.com/openssh/openssh-portable/commit/a32d28d79256.patch and
-re-add the configure.ac hunks below; the rest is context drift.
+https://github.com/openssh/openssh-portable/commit/a32d28d79256.patch,
+re-add the configure.ac hunks below and leave out its unrelated hunks
+(contrib/cygwin, hostfile.c comment, $OpenBSD$ ids); the rest is context
+drift.  ssh-dss.c is frozen at its last upstream version: hardening that
+upstream adds to ssh-rsa.c/ssh-ecdsa.c (e.g. 8da33d6da865) has to be
+mirrored here by hand.
 
---- openssh-10.5p1.orig/ssh-dss.c	2026-09-03 17:59:28.199664554 +0200
-+++ openssh-10.5p1/ssh-dss.c	2026-09-03 17:25:34.368593374 +0200
+--- openssh-10.6p2.orig/authfd.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/authfd.c	2026-12-18 23:49:19.888125144 +0100
+@@ -601,6 +601,8 @@ ssh_add_identity_constrained(int sock, s
+ #ifdef WITH_OPENSSL
+ 	case KEY_RSA:
+ 	case KEY_RSA_CERT:
++	case KEY_DSA:
++	case KEY_DSA_CERT:
+ 	case KEY_ECDSA:
+ 	case KEY_ECDSA_CERT:
+ 	case KEY_ECDSA_SK:
+--- openssh-10.6p2.orig/authfile.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/authfile.c	2026-12-18 23:49:19.888357819 +0100
+@@ -324,6 +324,7 @@ sshkey_load_private_cert(int type, const
+ 	switch (type) {
+ #ifdef WITH_OPENSSL
+ 	case KEY_RSA:
++	case KEY_DSA:
+ 	case KEY_ECDSA:
+ #endif /* WITH_OPENSSL */
+ 	case KEY_ED25519:
+--- openssh-10.6p2.orig/configure.ac	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/configure.ac	2026-12-18 23:49:19.888856453 +0100
+@@ -2313,6 +2313,16 @@ AC_ARG_WITH([security-key-builtin],
+ 	[ enable_sk_internal=$withval ]
+ )
+ 
++enable_dsa=
++AC_ARG_ENABLE([dsa-keys],
++	[  --enable-dsa-keys       enable DSA key support [no]],
++	[
++		if test "x$enableval" != "xno" ; then
++			enable_dsa=1
++		fi
++	]
++)
++
+ enable_sk_standalone=
+ AC_ARG_WITH([security-key-standalone],
+ 	[  --with-security-key-standalone build standalone sk-libfido2 SecurityKeyProvider],
+@@ -3234,6 +3244,7 @@ if test "x$openssl" = "xyes" ; then
+ 	AC_CHECK_FUNCS([ \
+ 		BN_is_prime_ex \
+ 		DES_crypt \
++		DSA_generate_parameters_ex \
+ 		EVP_DigestSign \
+ 		EVP_DigestVerify \
+ 		EVP_DigestFinal_ex \
+@@ -3372,6 +3383,26 @@ if test "x$openssl" = "xyes" ; then
+ 		;;
+ 	esac
+ 
++
++	openssl_dsa=no
++	if test ! -z "$enable_dsa" ; then
++		AC_CHECK_DECLS([OPENSSL_NO_DSA], [], [
++			AC_CHECK_DECLS([OPENSSL_IS_BORINGSSL], [],
++			    [ openssl_dsa=yes ],
++			    [ #include <openssl/opensslconf.h> ]
++			)
++		    ],
++		    [ #include <openssl/opensslconf.h> ]
++		)
++		AC_MSG_CHECKING([whether to enable DSA key support])
++		if test "x$openssl_dsa" = "xno"; then
++			AC_MSG_ERROR([DSA requested but not supported by OpenSSL])
++		else
++			AC_MSG_RESULT([yes])
++			AC_DEFINE([WITH_DSA], [1],
++			   [DSA keys explicitly enabled])
++		fi
++	fi
+ fi
+ 
+ # PKCS11/U2F depend on OpenSSL and dlopen().
+--- openssh-10.6p2.orig/dns.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/dns.c	2026-12-18 23:49:19.889999999 +0100
+@@ -87,6 +87,9 @@ dns_read_key(uint8_t *algorithm, uint8_t
+ 	case KEY_RSA:
+ 		*algorithm = SSHFP_KEY_RSA;
+ 		break;
++	case KEY_DSA:
++		*algorithm = SSHFP_KEY_DSA;
++		break;
+ 	case KEY_ECDSA:
+ 		*algorithm = SSHFP_KEY_ECDSA;
+ 		break;
+--- openssh-10.6p2.orig/Makefile.in	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/Makefile.in	2026-12-18 23:49:19.887413875 +0100
+@@ -96,7 +96,7 @@ LIBSSH_OBJS=${LIBOPENSSH_OBJS} \
+ 	log.o match.o moduli.o nchan.o packet.o \
+ 	readpass.o ttymodes.o xmalloc.o addr.o addrmatch.o \
+ 	atomicio.o dispatch.o mac.o misc.o utf8.o \
+-	monitor_fdpass.o rijndael.o ssh-ecdsa.o ssh-ecdsa-sk.o \
++	monitor_fdpass.o rijndael.o ssh-dss.o ssh-ecdsa.o ssh-ecdsa-sk.o \
+ 	ssh-ed25519-sk.o ssh-rsa.o dh.o \
+ 	msg.o dns.o entropy.o gss-genr.o umac.o umac128.o \
+ 	smult_curve25519_ref.o \
+--- openssh-10.6p2.orig/openbsd-compat/openssl-compat.h	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/openbsd-compat/openssl-compat.h	2026-12-18 23:49:19.890533532 +0100
+@@ -43,6 +43,9 @@ int ssh_libcrypto_init(void);
+ #ifndef OPENSSL_RSA_MAX_MODULUS_BITS
+ # define OPENSSL_RSA_MAX_MODULUS_BITS	16384
+ #endif
++#ifndef OPENSSL_DSA_MAX_MODULUS_BITS
++# define OPENSSL_DSA_MAX_MODULUS_BITS	10000
++#endif
+ 
+ #ifdef LIBRESSL_VERSION_NUMBER
+ # if LIBRESSL_VERSION_NUMBER < 0x3010000fL
+--- openssh-10.6p2.orig/pathnames.h	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/pathnames.h	2026-12-18 23:49:19.890696123 +0100
+@@ -36,6 +36,7 @@
+  */
+ #define _PATH_SERVER_CONFIG_FILE	SSHDIR "/sshd_config"
+ #define _PATH_HOST_CONFIG_FILE		SSHDIR "/ssh_config"
++#define _PATH_HOST_DSA_KEY_FILE		SSHDIR "/ssh_host_dsa_key"
+ #define _PATH_HOST_ECDSA_KEY_FILE	SSHDIR "/ssh_host_ecdsa_key"
+ #define _PATH_HOST_RSA_KEY_FILE		SSHDIR "/ssh_host_rsa_key"
+ #define _PATH_HOST_ED25519_KEY_FILE	SSHDIR "/ssh_host_ed25519_key"
+@@ -89,6 +90,7 @@
+  * Name of the default file containing client-side authentication key. This
+  * file should only be readable by the user him/herself.
+  */
++#define _PATH_SSH_CLIENT_ID_DSA		_PATH_SSH_USER_DIR "/id_dsa"
+ #define _PATH_SSH_CLIENT_ID_ECDSA	_PATH_SSH_USER_DIR "/id_ecdsa"
+ #define _PATH_SSH_CLIENT_ID_RSA		_PATH_SSH_USER_DIR "/id_rsa"
+ #define _PATH_SSH_CLIENT_ID_ED25519	_PATH_SSH_USER_DIR "/id_ed25519"
+--- openssh-10.6p2.orig/PROTOCOL	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/PROTOCOL	2026-12-18 23:49:19.887730736 +0100
+@@ -691,15 +691,15 @@ authorized_keys files, are formatted as
+ of the public key algorithm name followed by a base64-encoded key blob.
+ The public key blob (before base64 encoding) is the same format used for
+ the encoding of public keys sent on the wire: as described in RFC4253
+-section 6.6 for RSA keys, RFC5656 section 3.1 for ECDSA keys and
+-https://datatracker.ietf.org/doc/draft-miller-ssh-cert/
+-for the OpenSSH certificate formats.
++section 6.6 for RSA and DSA keys, RFC5656 section 3.1 for ECDSA keys
++and the "New public key formats" section of PROTOCOL.certkeys for the
++OpenSSH certificate formats.
+ 
+ 5.2 Private key format
+ 
+ OpenSSH private keys, as generated by ssh-keygen(1) use the format
+ described in PROTOCOL.key by default. As a legacy option, PEM format
+-(RFC7468) private keys are also supported for RSA and ECDSA keys
++(RFC7468) private keys are also supported for RSA, DSA and ECDSA keys
+ and were the default format before OpenSSH 7.8.
+ 
+ 5.3 KRL format
+--- openssh-10.6p2.orig/readconf.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/readconf.c	2026-12-18 23:49:19.891025795 +0100
+@@ -2929,6 +2929,9 @@ fill_default_options(Options * options)
+ 	}
+ 	if (options->num_identity_files == 0) {
+ 		add_identity_file(options, "~/", _PATH_SSH_CLIENT_ID_RSA, 0);
++#ifdef WITH_DSA
++		add_identity_file(options, "~/", _PATH_SSH_CLIENT_ID_DSA, 0);
++#endif
+ 		add_identity_file(options, "~/", _PATH_SSH_CLIENT_ID_ECDSA, 0);
+ 		add_identity_file(options, "~/",
+ 		    _PATH_SSH_CLIENT_ID_ECDSA_SK, 0);
+--- openssh-10.6p2.orig/ssh-add.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/ssh-add.c	2026-12-18 23:49:19.891439090 +0100
+@@ -80,6 +80,9 @@ extern char *__progname;
+ static char *default_files[] = {
+ #ifdef WITH_OPENSSL
+ 	_PATH_SSH_CLIENT_ID_RSA,
++#ifdef WITH_DSA
++	_PATH_SSH_CLIENT_ID_DSA,
++#endif
+ 	_PATH_SSH_CLIENT_ID_ECDSA,
+ 	_PATH_SSH_CLIENT_ID_ECDSA_SK,
+ #endif /* WITH_OPENSSL */
+--- openssh-10.6p2.orig/ssh.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/ssh.c	2026-12-18 23:49:19.892951579 +0100
+@@ -1762,10 +1762,16 @@ main(int ac, char **av)
+ 			L_CERT(_PATH_HOST_ED25519_KEY_FILE, 1);
+ 			L_CERT(_PATH_HOST_RSA_KEY_FILE, 2);
+ 			L_CERT(_PATH_HOST_MLDSA44_ED25519_KEY_FILE, 3);
++#ifdef WITH_DSA
++			L_CERT(_PATH_HOST_DSA_KEY_FILE, 8);
++#endif
+ 			L_PUBKEY(_PATH_HOST_ECDSA_KEY_FILE, 4);
+ 			L_PUBKEY(_PATH_HOST_ED25519_KEY_FILE, 5);
+ 			L_PUBKEY(_PATH_HOST_RSA_KEY_FILE, 6);
+ 			L_PUBKEY(_PATH_HOST_MLDSA44_ED25519_KEY_FILE, 7);
++#ifdef WITH_DSA
++			L_PUBKEY(_PATH_HOST_DSA_KEY_FILE, 9);
++#endif
+ 			if (loaded == 0)
+ 				debug("HostbasedAuthentication enabled but no "
+ 				   "local public host keys could be loaded.");
+--- openssh-10.6p2.orig/ssh_config	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/ssh_config	2026-12-18 23:49:19.893282719 +0100
+@@ -30,6 +30,7 @@
+ #   ConnectTimeout 0
+ #   StrictHostKeyChecking ask
+ #   IdentityFile ~/.ssh/id_rsa
++#   IdentityFile ~/.ssh/id_dsa
+ #   IdentityFile ~/.ssh/id_ecdsa
+ #   IdentityFile ~/.ssh/id_ed25519
+ #   Port 22
+--- openssh-10.6p2.orig/sshconnect.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/sshconnect.c	2026-12-18 23:49:19.893572316 +0100
+@@ -1676,6 +1676,9 @@ show_other_keys(struct hostkeys *hostkey
+ {
+ 	int type[] = {
+ 		KEY_RSA,
++#ifdef WITH_DSA
++		KEY_DSA,
++#endif
+ 		KEY_ECDSA,
+ 		KEY_ED25519,
+ 		KEY_MLDSA44_ED25519,
+--- openssh-10.6p2.orig/sshd-auth.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/sshd-auth.c	2026-12-18 23:49:19.893885192 +0100
+@@ -247,6 +247,9 @@ list_hostkey_types(void)
+ 			append_hostkey_type(b, "rsa-sha2-512");
+ 			append_hostkey_type(b, "rsa-sha2-256");
+ 			/* FALLTHROUGH */
++#ifdef WITH_DSA
++		case KEY_DSA:
++#endif
+ 		case KEY_ECDSA:
+ 		case KEY_ED25519:
+ 		case KEY_MLDSA44_ED25519:
+@@ -267,6 +270,9 @@ list_hostkey_types(void)
+ 			append_hostkey_type(b,
+ 			    "rsa-sha2-256-cert-v01@openssh.com");
+ 			/* FALLTHROUGH */
++#ifdef WITH_DSA
++		case KEY_DSA_CERT:
++#endif
+ 		case KEY_ECDSA_CERT:
+ 		case KEY_ED25519_CERT:
+ 		case KEY_MLDSA44_ED25519_CERT:
+@@ -292,6 +298,9 @@ get_hostkey_public_by_type(int type, int
+ 	for (i = 0; i < options.num_host_key_files; i++) {
+ 		switch (type) {
+ 		case KEY_RSA_CERT:
++#ifdef WITH_DSA
++		case KEY_DSA_CERT:
++#endif
+ 		case KEY_ECDSA_CERT:
+ 		case KEY_ED25519_CERT:
+ 		case KEY_MLDSA44_ED25519_CERT:
+--- openssh-10.6p2.orig/sshd.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/sshd.c	2026-12-18 23:49:19.894433223 +0100
+@@ -1685,6 +1685,9 @@ main(int ac, char **av)
+ 
+ 		switch (keytype) {
+ 		case KEY_RSA:
++#ifdef WITH_DSA
++		case KEY_DSA:
++#endif
+ 		case KEY_ECDSA:
+ 		case KEY_ED25519:
+ 		case KEY_MLDSA44_ED25519:
+--- openssh-10.6p2.orig/sshd-session.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/sshd-session.c	2026-12-18 23:49:19.894126327 +0100
+@@ -421,6 +421,7 @@ get_hostkey_by_type(int type, int nid, i
+ 	for (i = 0; i < options.num_host_key_files; i++) {
+ 		switch (type) {
+ 		case KEY_RSA_CERT:
++		case KEY_DSA_CERT:
+ 		case KEY_ECDSA_CERT:
+ 		case KEY_ED25519_CERT:
+ 		case KEY_ECDSA_SK_CERT:
+--- openssh-10.6p2.orig/ssh-dss.c	1970-01-01 01:00:00.000000000 +0100
++++ openssh-10.6p2/ssh-dss.c	2026-12-18 23:49:19.887084115 +0100
 @@ -0,0 +1,457 @@
 +/* $OpenBSD: ssh-dss.c,v 1.50 2024/01/11 01:45:36 djm Exp $ */
 +/*
@@ -468,219 +742,101 @@ re-add the configure.ac hunks below; the rest is context drift.
 +};
 +
 +#endif /* WITH_OPENSSL && WITH_DSA */
---- openssh-10.5p1.orig/Makefile.in	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/Makefile.in	2026-09-03 17:52:29.113757934 +0200
-@@ -96,7 +96,7 @@ LIBSSH_OBJS=${LIBOPENSSH_OBJS} \
- 	log.o match.o moduli.o nchan.o packet.o \
- 	readpass.o ttymodes.o xmalloc.o addr.o addrmatch.o \
- 	atomicio.o dispatch.o mac.o misc.o utf8.o \
--	monitor_fdpass.o rijndael.o ssh-ecdsa.o ssh-ecdsa-sk.o \
-+	monitor_fdpass.o rijndael.o ssh-dss.o ssh-ecdsa.o ssh-ecdsa-sk.o \
- 	ssh-ed25519-sk.o ssh-rsa.o dh.o \
- 	msg.o dns.o entropy.o gss-genr.o umac.o umac128.o \
- 	smult_curve25519_ref.o \
---- openssh-10.5p1.orig/PROTOCOL	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/PROTOCOL	2026-09-03 17:25:34.366074290 +0200
-@@ -691,15 +691,15 @@ authorized_keys files, are formatted as
- of the public key algorithm name followed by a base64-encoded key blob.
- The public key blob (before base64 encoding) is the same format used for
- the encoding of public keys sent on the wire: as described in RFC4253
--section 6.6 for RSA keys, RFC5656 section 3.1 for ECDSA keys and
--https://datatracker.ietf.org/doc/draft-miller-ssh-cert/
--for the OpenSSH certificate formats.
-+section 6.6 for RSA and DSA keys, RFC5656 section 3.1 for ECDSA keys
-+and the "New public key formats" section of PROTOCOL.certkeys for the
-+OpenSSH certificate formats.
+--- openssh-10.6p2.orig/sshkey.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/sshkey.c	2026-12-18 23:49:19.894787136 +0100
+@@ -115,6 +115,10 @@ extern const struct sshkey_impl sshkey_r
+ extern const struct sshkey_impl sshkey_rsa_sha256_cert_impl;
+ extern const struct sshkey_impl sshkey_rsa_sha512_impl;
+ extern const struct sshkey_impl sshkey_rsa_sha512_cert_impl;
++# ifdef WITH_DSA
++extern const struct sshkey_impl sshkey_dss_impl;
++extern const struct sshkey_impl sshkey_dsa_cert_impl;
++# endif
+ #endif /* WITH_OPENSSL */
  
- 5.2 Private key format
- 
- OpenSSH private keys, as generated by ssh-keygen(1) use the format
- described in PROTOCOL.key by default. As a legacy option, PEM format
--(RFC7468) private keys are also supported for RSA and ECDSA keys
-+(RFC7468) private keys are also supported for RSA, DSA and ECDSA keys
- and were the default format before OpenSSH 7.8.
- 
- 5.3 KRL format
---- openssh-10.5p1.orig/TODO	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/TODO	2026-09-03 17:25:34.366210251 +0200
-@@ -7,7 +7,7 @@ Documentation:
- 
- - Install FAQ?
- 
--- General FAQ on S/Key, TIS, RSA, RSA2, etc and suggestions on when it
-+- General FAQ on S/Key, TIS, RSA, RSA2, DSA, etc and suggestions on when it
-   would be best to use them.
- 
- - Create a Documentation/ directory?
---- openssh-10.5p1.orig/authfd.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/authfd.c	2026-09-03 17:25:34.366316955 +0200
-@@ -601,6 +601,8 @@ ssh_add_identity_constrained(int sock, s
- #ifdef WITH_OPENSSL
- 	case KEY_RSA:
- 	case KEY_RSA_CERT:
-+	case KEY_DSA:
-+	case KEY_DSA_CERT:
- 	case KEY_ECDSA:
- 	case KEY_ECDSA_CERT:
- 	case KEY_ECDSA_SK:
---- openssh-10.5p1.orig/authfile.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/authfile.c	2026-09-03 17:25:34.366462630 +0200
-@@ -324,6 +324,7 @@ sshkey_load_private_cert(int type, const
+ const struct sshkey_impl * const keyimpls[] = {
+@@ -141,6 +145,10 @@ const struct sshkey_impl * const keyimpl
+ 	&sshkey_ecdsa_sk_webauthn_impl,
+ 	&sshkey_ecdsa_sk_webauthn_cert_impl,
+ # endif /* ENABLE_SK */
++# ifdef WITH_DSA
++	&sshkey_dss_impl,
++	&sshkey_dsa_cert_impl,
++# endif
+ 	&sshkey_rsa_impl,
+ 	&sshkey_rsa_cert_impl,
+ 	&sshkey_rsa_sha256_impl,
+@@ -435,6 +443,8 @@ sshkey_type_plain(int type)
  	switch (type) {
- #ifdef WITH_OPENSSL
+ 	case KEY_RSA_CERT:
+ 		return KEY_RSA;
++	case KEY_DSA_CERT:
++		return KEY_DSA;
+ 	case KEY_ECDSA_CERT:
+ 		return KEY_ECDSA;
+ 	case KEY_ECDSA_SK_CERT:
+@@ -457,6 +467,8 @@ sshkey_type_certified(int type)
+ 	switch (type) {
  	case KEY_RSA:
+ 		return KEY_RSA_CERT;
 +	case KEY_DSA:
++		return KEY_DSA_CERT;
  	case KEY_ECDSA:
- #endif /* WITH_OPENSSL */
- 	case KEY_ED25519:
---- openssh-10.5p1.orig/configure.ac	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/configure.ac	2026-09-03 17:54:21.967977235 +0200
-@@ -2306,6 +2306,16 @@ AC_ARG_WITH([security-key-builtin],
- 	[ enable_sk_internal=$withval ]
- )
+ 		return KEY_ECDSA_CERT;
+ 	case KEY_ECDSA_SK:
+@@ -3339,6 +3351,20 @@ sshkey_private_to_blob_pem_pkcs8(struct
+ 		goto out;
  
-+enable_dsa=
-+AC_ARG_ENABLE([dsa-keys],
-+	[  --enable-dsa-keys       enable DSA key support [no]],
-+	[
-+		if test "x$enableval" != "xno" ; then
-+			enable_dsa=1
-+		fi
-+	]
-+)
-+
- enable_sk_standalone=
- AC_ARG_WITH([security-key-standalone],
- 	[  --with-security-key-standalone build standalone sk-libfido2 SecurityKeyProvider],
-@@ -3227,6 +3237,7 @@ if test "x$openssl" = "xyes" ; then
- 	AC_CHECK_FUNCS([ \
- 		BN_is_prime_ex \
- 		DES_crypt \
-+		DSA_generate_parameters_ex \
- 		EVP_DigestSign \
- 		EVP_DigestVerify \
- 		EVP_DigestFinal_ex \
-@@ -3365,6 +3376,26 @@ if test "x$openssl" = "xyes" ; then
- 		;;
- 	esac
- 
-+
-+	openssl_dsa=no
-+	if test ! -z "$enable_dsa" ; then
-+		AC_CHECK_DECLS([OPENSSL_NO_DSA], [], [
-+			AC_CHECK_DECLS([OPENSSL_IS_BORINGSSL], [],
-+			    [ openssl_dsa=yes ],
-+			    [ #include <openssl/opensslconf.h> ]
-+			)
-+		    ],
-+		    [ #include <openssl/opensslconf.h> ]
-+		)
-+		AC_MSG_CHECKING([whether to enable DSA key support])
-+		if test "x$openssl_dsa" = "xno"; then
-+			AC_MSG_ERROR([DSA requested but not supported by OpenSSL])
-+		else
-+			AC_MSG_RESULT([yes])
-+			AC_DEFINE([WITH_DSA], [1],
-+			   [DSA keys explicitly enabled])
-+		fi
-+	fi
- fi
- 
- # PKCS11/U2F depend on OpenSSL and dlopen().
---- openssh-10.5p1.orig/contrib/cygwin/ssh-user-config	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/contrib/cygwin/ssh-user-config	2026-09-03 17:25:34.367207621 +0200
-@@ -246,8 +246,9 @@ done
- check_user_homedir
- check_user_dot_ssh_dir
- create_identity id_rsa rsa "SSH2 RSA"
--create_identity id_ed25519 ed25519 "SSH2 Ed25519"
-+create_identity id_dsa dsa "SSH2 DSA"
- create_identity id_ecdsa ecdsa "SSH2 ECDSA"
-+create_identity identity rsa1 "(deprecated) SSH1 RSA"
- fix_authorized_keys_perms
- 
- echo
---- openssh-10.5p1.orig/dns.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/dns.c	2026-09-03 17:25:34.367307221 +0200
-@@ -87,6 +87,9 @@ dns_read_key(uint8_t *algorithm, uint8_t
- 	case KEY_RSA:
- 		*algorithm = SSHFP_KEY_RSA;
- 		break;
+ 	switch (key->type) {
++#ifdef WITH_DSA
 +	case KEY_DSA:
-+		*algorithm = SSHFP_KEY_DSA;
++		if (format == SSHKEY_PRIVATE_PEM) {
++			success = PEM_write_bio_DSAPrivateKey(bio, key->dsa,
++			    cipher, passphrase, len, NULL, NULL);
++		} else {
++			if ((pkey = EVP_PKEY_new()) == NULL) {
++				r = SSH_ERR_ALLOC_FAIL;
++				goto out;
++			}
++			success = EVP_PKEY_set1_DSA(pkey, key->dsa);
++		}
 +		break;
++#endif
  	case KEY_ECDSA:
- 		*algorithm = SSHFP_KEY_ECDSA;
- 		break;
---- openssh-10.5p1.orig/hostfile.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/hostfile.c	2026-09-03 17:25:34.367461153 +0200
-@@ -150,8 +150,8 @@ host_hash(const char *host, const char *
- }
- 
- /*
-- * Parses an RSA key from a string. Moves the pointer over the key.
-- * Skips any whitespace at the beginning and at end.
-+ * Parses an RSA (number of bits, e, n) or DSA key from a string.  Moves the
-+ * pointer over the key.  Skips any whitespace at the beginning and at end.
-  */
- 
- int
---- openssh-10.5p1.orig/openbsd-compat/openssl-compat.h	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/openbsd-compat/openssl-compat.h	2026-09-03 17:25:34.367591063 +0200
-@@ -43,6 +43,9 @@ int ssh_libcrypto_init(void);
- #ifndef OPENSSL_RSA_MAX_MODULUS_BITS
- # define OPENSSL_RSA_MAX_MODULUS_BITS	16384
- #endif
-+#ifndef OPENSSL_DSA_MAX_MODULUS_BITS
-+# define OPENSSL_DSA_MAX_MODULUS_BITS	10000
-+#endif
- 
- #ifdef LIBRESSL_VERSION_NUMBER
- # if LIBRESSL_VERSION_NUMBER < 0x3010000fL
---- openssh-10.5p1.orig/pathnames.h	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/pathnames.h	2026-09-03 17:52:29.113572140 +0200
-@@ -36,6 +36,7 @@
-  */
- #define _PATH_SERVER_CONFIG_FILE	SSHDIR "/sshd_config"
- #define _PATH_HOST_CONFIG_FILE		SSHDIR "/ssh_config"
-+#define _PATH_HOST_DSA_KEY_FILE		SSHDIR "/ssh_host_dsa_key"
- #define _PATH_HOST_ECDSA_KEY_FILE	SSHDIR "/ssh_host_ecdsa_key"
- #define _PATH_HOST_RSA_KEY_FILE		SSHDIR "/ssh_host_rsa_key"
- #define _PATH_HOST_ED25519_KEY_FILE	SSHDIR "/ssh_host_ed25519_key"
-@@ -86,6 +87,7 @@
-  * Name of the default file containing client-side authentication key. This
-  * file should only be readable by the user him/herself.
-  */
-+#define _PATH_SSH_CLIENT_ID_DSA		_PATH_SSH_USER_DIR "/id_dsa"
- #define _PATH_SSH_CLIENT_ID_ECDSA	_PATH_SSH_USER_DIR "/id_ecdsa"
- #define _PATH_SSH_CLIENT_ID_RSA		_PATH_SSH_USER_DIR "/id_rsa"
- #define _PATH_SSH_CLIENT_ID_ED25519	_PATH_SSH_USER_DIR "/id_ed25519"
---- openssh-10.5p1.orig/readconf.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/readconf.c	2026-09-03 17:53:47.033890585 +0200
-@@ -2917,6 +2917,9 @@ fill_default_options(Options * options)
- 	}
- 	if (options->num_identity_files == 0) {
- 		add_identity_file(options, "~/", _PATH_SSH_CLIENT_ID_RSA, 0);
-+#ifdef WITH_DSA
-+		add_identity_file(options, "~/", _PATH_SSH_CLIENT_ID_DSA, 0);
-+#endif
- 		add_identity_file(options, "~/", _PATH_SSH_CLIENT_ID_ECDSA, 0);
- 		add_identity_file(options, "~/",
- 		    _PATH_SSH_CLIENT_ID_ECDSA_SK, 0);
---- openssh-10.5p1.orig/ssh-add.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/ssh-add.c	2026-09-03 17:53:47.034747034 +0200
-@@ -80,6 +80,9 @@ extern char *__progname;
- static char *default_files[] = {
+ 		if (format == SSHKEY_PRIVATE_PEM) {
+ 			success = PEM_write_bio_ECPrivateKey(bio,
+@@ -3417,6 +3443,9 @@ sshkey_private_to_fileblob(struct sshkey
+ {
+ 	switch (key->type) {
  #ifdef WITH_OPENSSL
- 	_PATH_SSH_CLIENT_ID_RSA,
 +#ifdef WITH_DSA
-+	_PATH_SSH_CLIENT_ID_DSA,
++	case KEY_DSA:
 +#endif
- 	_PATH_SSH_CLIENT_ID_ECDSA,
- 	_PATH_SSH_CLIENT_ID_ECDSA_SK,
- #endif /* WITH_OPENSSL */
---- openssh-10.5p1.orig/ssh-keygen.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/ssh-keygen.c	2026-09-03 17:54:21.863142098 +0200
+ 	case KEY_ECDSA:
+ 	case KEY_RSA:
+ 	case KEY_ED25519:
+@@ -3594,6 +3623,19 @@ sshkey_parse_private_pem_fileblob(struct
+ 		prv->pkey = pk;
+ 		if ((r = sshkey_check_rsa_length(prv, 0)) != 0)
+ 			goto out;
++#ifdef WITH_DSA
++	} else if (EVP_PKEY_base_id(pk) == EVP_PKEY_DSA &&
++	    (type == KEY_UNSPEC || type == KEY_DSA)) {
++		if ((prv = sshkey_new(KEY_UNSPEC)) == NULL) {
++			r = SSH_ERR_ALLOC_FAIL;
++			goto out;
++		}
++		prv->dsa = EVP_PKEY_get1_DSA(pk);
++		prv->type = KEY_DSA;
++#ifdef DEBUG_PK
++		DSA_print_fp(stderr, prv->dsa, 8);
++#endif
++#endif
+ 	} else if (EVP_PKEY_base_id(pk) == EVP_PKEY_EC &&
+ 	    (type == KEY_UNSPEC || type == KEY_ECDSA)) {
+ 		if ((prv = sshkey_new(KEY_UNSPEC)) == NULL) {
+--- openssh-10.6p2.orig/ssh-keygen.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/ssh-keygen.c	2026-12-18 23:49:24.995833661 +0100
 @@ -70,14 +70,18 @@
  #define DEFAULT_KEY_TYPE_NAME "ed25519"
  
@@ -703,8 +859,8 @@ re-add the configure.ac hunks below; the rest is context drift.
 +#define DEFAULT_BITS_DSA	1024
  #define DEFAULT_BITS_ECDSA	256
  
- static int quiet = 0;
-@@ -181,6 +185,9 @@ type_bits_valid(int type, const char *na
+ #define KEY_COMMENT_MAX		(NI_MAXHOST + 1024)
+@@ -184,6 +188,9 @@ type_bits_valid(int type, const char *na
  		int nid;
  
  		switch(type) {
@@ -714,7 +870,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  		case KEY_ECDSA:
  			if (name != NULL &&
  			    (nid = sshkey_ecdsa_nid_from_name(name)) > 0)
-@@ -196,6 +203,10 @@ type_bits_valid(int type, const char *na
+@@ -199,6 +206,10 @@ type_bits_valid(int type, const char *na
  	}
  #ifdef WITH_OPENSSL
  	switch (type) {
@@ -725,7 +881,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	case KEY_RSA:
  		if (*bitsp < SSH_RSA_MINIMUM_MODULUS_SIZE)
  			fatal("Invalid RSA key length: minimum is %d bits",
-@@ -246,6 +257,12 @@ ask_filename(struct passwd *pw, const ch
+@@ -249,6 +260,12 @@ ask_filename(struct passwd *pw, const ch
  		name = _PATH_SSH_CLIENT_ID_ED25519;
  	else {
  		switch (sshkey_type_from_shortname(key_type_name)) {
@@ -738,7 +894,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  		case KEY_ECDSA_CERT:
  		case KEY_ECDSA:
  			name = _PATH_SSH_CLIENT_ID_ECDSA;
-@@ -357,6 +374,12 @@ do_convert_to_pkcs8(struct sshkey *k)
+@@ -360,6 +377,12 @@ do_convert_to_pkcs8(struct sshkey *k)
  		    EVP_PKEY_get0_RSA(k->pkey)))
  			fatal("PEM_write_RSA_PUBKEY failed");
  		break;
@@ -751,7 +907,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	case KEY_ECDSA:
  		if (!PEM_write_EC_PUBKEY(stdout,
  		    EVP_PKEY_get0_EC_KEY(k->pkey)))
-@@ -376,6 +399,12 @@ do_convert_to_pem(struct sshkey *k)
+@@ -379,6 +402,12 @@ do_convert_to_pem(struct sshkey *k)
  		    EVP_PKEY_get0_RSA(k->pkey)))
  			fatal("PEM_write_RSAPublicKey failed");
  		break;
@@ -764,7 +920,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	case KEY_ECDSA:
  		if (!PEM_write_EC_PUBKEY(stdout,
  		    EVP_PKEY_get0_EC_KEY(k->pkey)))
-@@ -447,6 +476,10 @@ do_convert_private_ssh2(struct sshbuf *b
+@@ -486,6 +515,10 @@ do_convert_private_ssh2(struct sshbuf *b
  	u_int magic, i1, i2, i3, i4;
  	size_t slen;
  	u_long e;
@@ -775,7 +931,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	BIGNUM *rsa_n = NULL, *rsa_e = NULL, *rsa_d = NULL;
  	BIGNUM *rsa_p = NULL, *rsa_q = NULL, *rsa_iqmp = NULL;
  	BIGNUM *rsa_dmp1 = NULL, *rsa_dmq1 = NULL;
-@@ -478,6 +511,10 @@ do_convert_private_ssh2(struct sshbuf *b
+@@ -517,6 +550,10 @@ do_convert_private_ssh2(struct sshbuf *b
  
  	if (strstr(type, "rsa")) {
  		ktype = KEY_RSA;
@@ -786,7 +942,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	} else {
  		free(type);
  		return NULL;
-@@ -487,6 +524,27 @@ do_convert_private_ssh2(struct sshbuf *b
+@@ -526,6 +563,27 @@ do_convert_private_ssh2(struct sshbuf *b
  	free(type);
  
  	switch (key->type) {
@@ -814,7 +970,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	case KEY_RSA:
  		if ((r = sshbuf_get_u8(b, &e1)) != 0 ||
  		    (e1 < 30 && (r = sshbuf_get_u8(b, &e2)) != 0) ||
-@@ -662,6 +720,14 @@ do_convert_from_pkcs8(struct sshkey **k,
+@@ -701,6 +759,14 @@ do_convert_from_pkcs8(struct sshkey **k,
  		(*k)->pkey = pubkey;
  		pubkey = NULL;
  		break;
@@ -829,7 +985,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	case EVP_PKEY_EC:
  		if ((*k = sshkey_new(KEY_UNSPEC)) == NULL)
  			fatal("sshkey_new failed");
-@@ -734,6 +800,12 @@ do_convert_from(struct passwd *pw)
+@@ -773,6 +839,12 @@ do_convert_from(struct passwd *pw)
  			fprintf(stdout, "\n");
  	} else {
  		switch (k->type) {
@@ -842,7 +998,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  		case KEY_ECDSA:
  			ok = PEM_write_ECPrivateKey(stdout,
  			    EVP_PKEY_get0_EC_KEY(k->pkey), NULL, NULL, 0,
-@@ -3263,7 +3335,7 @@ usage(void)
+@@ -3304,7 +3376,7 @@ usage(void)
  	fprintf(stderr,
  	    "usage: ssh-keygen [-q] [-a rounds] [-b bits] [-C comment] [-f output_keyfile]\n"
  	    "                  [-m format] [-N new_passphrase] [-O option]\n"
@@ -851,7 +1007,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	    "                  [-w provider] [-Z cipher]\n"
  	    "       ssh-keygen -p [-a rounds] [-f keyfile] [-m format] [-N new_passphrase]\n"
  	    "                   [-P old_passphrase] [-Z cipher]\n"
-@@ -3759,6 +3831,11 @@ main(int argc, char **argv)
+@@ -3804,6 +3876,11 @@ main(int argc, char **argv)
  			n += do_print_resource_record(pw,
  			    _PATH_HOST_RSA_KEY_FILE, rr_hostname,
  			    print_generic, opts, nopts);
@@ -863,247 +1019,8 @@ re-add the configure.ac hunks below; the rest is context drift.
  			n += do_print_resource_record(pw,
  			    _PATH_HOST_ECDSA_KEY_FILE, rr_hostname,
  			    print_generic, opts, nopts);
---- openssh-10.5p1.orig/ssh-keyscan.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/ssh-keyscan.c	2026-09-03 17:53:47.035533145 +0200
-@@ -62,6 +62,7 @@ int ssh_port = SSH_DEFAULT_PORT;
- #define KT_RSA		(1)
- #define KT_ECDSA	(1<<1)
- #define KT_ED25519	(1<<2)
-+#define KT_DSA		(1<<3)
- #define KT_ECDSA_SK	(1<<4)
- #define KT_ED25519_SK	(1<<5)
- #define KT_MLDSA44_ED25519 (1<<6)
-@@ -239,6 +240,10 @@ keygrab_ssh2(con *c)
- 	int r;
- 
- 	switch (c->c_keytype) {
-+	case KT_DSA:
-+		myproposal[PROPOSAL_SERVER_HOST_KEY_ALGS] = get_cert ?
-+		    "ssh-dss-cert-v01@openssh.com" : "ssh-dss";
-+		break;
- 	case KT_RSA:
- 		myproposal[PROPOSAL_SERVER_HOST_KEY_ALGS] = get_cert ?
- 		    "rsa-sha2-512-cert-v01@openssh.com,"
-@@ -747,6 +752,11 @@ main(int argc, char **argv)
- 				int type = sshkey_type_from_shortname(tname);
- 
- 				switch (type) {
-+#ifdef WITH_DSA
-+				case KEY_DSA:
-+					get_keytypes |= KT_DSA;
-+					break;
-+#endif
- 				case KEY_ECDSA:
- 					get_keytypes |= KT_ECDSA;
- 					break;
---- openssh-10.5p1.orig/ssh-keysign.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/ssh-keysign.c	2026-09-03 17:53:47.034832022 +0200
-@@ -200,6 +200,9 @@ main(int argc, char **argv)
- 
- 	i = 0;
- 	/* XXX This really needs to read sshd_config for the paths */
-+#ifdef WITH_DSA
-+	key_fd[i++] = open(_PATH_HOST_DSA_KEY_FILE, O_RDONLY);
-+#endif
- 	key_fd[i++] = open(_PATH_HOST_ECDSA_KEY_FILE, O_RDONLY);
- 	key_fd[i++] = open(_PATH_HOST_ED25519_KEY_FILE, O_RDONLY);
- 	key_fd[i++] = open(_PATH_HOST_RSA_KEY_FILE, O_RDONLY);
---- openssh-10.5p1.orig/ssh.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/ssh.c	2026-09-03 17:53:47.034561240 +0200
-@@ -1758,10 +1758,16 @@ main(int ac, char **av)
- 			L_CERT(_PATH_HOST_ED25519_KEY_FILE, 1);
- 			L_CERT(_PATH_HOST_RSA_KEY_FILE, 2);
- 			L_CERT(_PATH_HOST_MLDSA44_ED25519_KEY_FILE, 3);
-+#ifdef WITH_DSA
-+			L_CERT(_PATH_HOST_DSA_KEY_FILE, 8);
-+#endif
- 			L_PUBKEY(_PATH_HOST_ECDSA_KEY_FILE, 4);
- 			L_PUBKEY(_PATH_HOST_ED25519_KEY_FILE, 5);
- 			L_PUBKEY(_PATH_HOST_RSA_KEY_FILE, 6);
- 			L_PUBKEY(_PATH_HOST_MLDSA44_ED25519_KEY_FILE, 7);
-+#ifdef WITH_DSA
-+			L_PUBKEY(_PATH_HOST_DSA_KEY_FILE, 9);
-+#endif
- 			if (loaded == 0)
- 				debug("HostbasedAuthentication enabled but no "
- 				   "local public host keys could be loaded.");
---- openssh-10.5p1.orig/ssh_config	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/ssh_config	2026-09-03 17:25:34.370082823 +0200
-@@ -1,4 +1,4 @@
--#	$OpenBSD: ssh_config,v 1.37 2025/05/06 05:40:56 djm Exp $
-+#	$OpenBSD: ssh_config,v 1.36 2023/08/02 23:04:38 djm Exp $
- 
- # This is the ssh client system-wide configuration file.  See
- # ssh_config(5) for more information.  This file provides defaults for
-@@ -30,6 +30,7 @@
- #   ConnectTimeout 0
- #   StrictHostKeyChecking ask
- #   IdentityFile ~/.ssh/id_rsa
-+#   IdentityFile ~/.ssh/id_dsa
- #   IdentityFile ~/.ssh/id_ecdsa
- #   IdentityFile ~/.ssh/id_ed25519
- #   Port 22
---- openssh-10.5p1.orig/sshconnect.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/sshconnect.c	2026-09-03 17:53:47.034994959 +0200
-@@ -1674,6 +1674,9 @@ show_other_keys(struct hostkeys *hostkey
- {
- 	int type[] = {
- 		KEY_RSA,
-+#ifdef WITH_DSA
-+		KEY_DSA,
-+#endif
- 		KEY_ECDSA,
- 		KEY_ED25519,
- 		KEY_MLDSA44_ED25519,
---- openssh-10.5p1.orig/sshd-auth.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/sshd-auth.c	2026-09-03 17:53:47.035448431 +0200
-@@ -247,6 +247,9 @@ list_hostkey_types(void)
- 			append_hostkey_type(b, "rsa-sha2-512");
- 			append_hostkey_type(b, "rsa-sha2-256");
- 			/* FALLTHROUGH */
-+#ifdef WITH_DSA
-+		case KEY_DSA:
-+#endif
- 		case KEY_ECDSA:
- 		case KEY_ED25519:
- 		case KEY_MLDSA44_ED25519:
-@@ -267,6 +270,9 @@ list_hostkey_types(void)
- 			append_hostkey_type(b,
- 			    "rsa-sha2-256-cert-v01@openssh.com");
- 			/* FALLTHROUGH */
-+#ifdef WITH_DSA
-+		case KEY_DSA_CERT:
-+#endif
- 		case KEY_ECDSA_CERT:
- 		case KEY_ED25519_CERT:
- 		case KEY_MLDSA44_ED25519_CERT:
-@@ -292,6 +298,9 @@ get_hostkey_public_by_type(int type, int
- 	for (i = 0; i < options.num_host_key_files; i++) {
- 		switch (type) {
- 		case KEY_RSA_CERT:
-+#ifdef WITH_DSA
-+		case KEY_DSA_CERT:
-+#endif
- 		case KEY_ECDSA_CERT:
- 		case KEY_ED25519_CERT:
- 		case KEY_MLDSA44_ED25519_CERT:
---- openssh-10.5p1.orig/sshd-session.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/sshd-session.c	2026-09-03 17:25:34.370701274 +0200
-@@ -435,6 +435,7 @@ get_hostkey_by_type(int type, int nid, i
- 	for (i = 0; i < options.num_host_key_files; i++) {
- 		switch (type) {
- 		case KEY_RSA_CERT:
-+		case KEY_DSA_CERT:
- 		case KEY_ECDSA_CERT:
- 		case KEY_ED25519_CERT:
- 		case KEY_ECDSA_SK_CERT:
---- openssh-10.5p1.orig/sshd.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/sshd.c	2026-09-03 17:53:47.035137474 +0200
-@@ -1652,6 +1652,9 @@ main(int ac, char **av)
- 
- 		switch (keytype) {
- 		case KEY_RSA:
-+#ifdef WITH_DSA
-+		case KEY_DSA:
-+#endif
- 		case KEY_ECDSA:
- 		case KEY_ED25519:
- 		case KEY_MLDSA44_ED25519:
---- openssh-10.5p1.orig/sshkey.c	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/sshkey.c	2026-09-03 17:52:58.999985011 +0200
-@@ -113,6 +113,10 @@ extern const struct sshkey_impl sshkey_r
- extern const struct sshkey_impl sshkey_rsa_sha256_cert_impl;
- extern const struct sshkey_impl sshkey_rsa_sha512_impl;
- extern const struct sshkey_impl sshkey_rsa_sha512_cert_impl;
-+# ifdef WITH_DSA
-+extern const struct sshkey_impl sshkey_dss_impl;
-+extern const struct sshkey_impl sshkey_dsa_cert_impl;
-+# endif
- #endif /* WITH_OPENSSL */
- 
- const struct sshkey_impl * const keyimpls[] = {
-@@ -139,6 +143,10 @@ const struct sshkey_impl * const keyimpl
- 	&sshkey_ecdsa_sk_webauthn_impl,
- 	&sshkey_ecdsa_sk_webauthn_cert_impl,
- # endif /* ENABLE_SK */
-+# ifdef WITH_DSA
-+	&sshkey_dss_impl,
-+	&sshkey_dsa_cert_impl,
-+# endif
- 	&sshkey_rsa_impl,
- 	&sshkey_rsa_cert_impl,
- 	&sshkey_rsa_sha256_impl,
-@@ -433,6 +441,8 @@ sshkey_type_plain(int type)
- 	switch (type) {
- 	case KEY_RSA_CERT:
- 		return KEY_RSA;
-+	case KEY_DSA_CERT:
-+		return KEY_DSA;
- 	case KEY_ECDSA_CERT:
- 		return KEY_ECDSA;
- 	case KEY_ECDSA_SK_CERT:
-@@ -455,6 +465,8 @@ sshkey_type_certified(int type)
- 	switch (type) {
- 	case KEY_RSA:
- 		return KEY_RSA_CERT;
-+	case KEY_DSA:
-+		return KEY_DSA_CERT;
- 	case KEY_ECDSA:
- 		return KEY_ECDSA_CERT;
- 	case KEY_ECDSA_SK:
-@@ -3297,6 +3309,20 @@ sshkey_private_to_blob_pem_pkcs8(struct
- 		goto out;
- 
- 	switch (key->type) {
-+#ifdef WITH_DSA
-+	case KEY_DSA:
-+		if (format == SSHKEY_PRIVATE_PEM) {
-+			success = PEM_write_bio_DSAPrivateKey(bio, key->dsa,
-+			    cipher, passphrase, len, NULL, NULL);
-+		} else {
-+			if ((pkey = EVP_PKEY_new()) == NULL) {
-+				r = SSH_ERR_ALLOC_FAIL;
-+				goto out;
-+			}
-+			success = EVP_PKEY_set1_DSA(pkey, key->dsa);
-+		}
-+		break;
-+#endif
- 	case KEY_ECDSA:
- 		if (format == SSHKEY_PRIVATE_PEM) {
- 			success = PEM_write_bio_ECPrivateKey(bio,
-@@ -3375,6 +3401,9 @@ sshkey_private_to_fileblob(struct sshkey
- {
- 	switch (key->type) {
- #ifdef WITH_OPENSSL
-+#ifdef WITH_DSA
-+	case KEY_DSA:
-+#endif
- 	case KEY_ECDSA:
- 	case KEY_RSA:
- 	case KEY_ED25519:
-@@ -3552,6 +3581,19 @@ sshkey_parse_private_pem_fileblob(struct
- 		prv->pkey = pk;
- 		if ((r = sshkey_check_rsa_length(prv, 0)) != 0)
- 			goto out;
-+#ifdef WITH_DSA
-+	} else if (EVP_PKEY_base_id(pk) == EVP_PKEY_DSA &&
-+	    (type == KEY_UNSPEC || type == KEY_DSA)) {
-+		if ((prv = sshkey_new(KEY_UNSPEC)) == NULL) {
-+			r = SSH_ERR_ALLOC_FAIL;
-+			goto out;
-+		}
-+		prv->dsa = EVP_PKEY_get1_DSA(pk);
-+		prv->type = KEY_DSA;
-+#ifdef DEBUG_PK
-+		DSA_print_fp(stderr, prv->dsa, 8);
-+#endif
-+#endif
- 	} else if (EVP_PKEY_base_id(pk) == EVP_PKEY_EC &&
- 	    (type == KEY_UNSPEC || type == KEY_ECDSA)) {
- 		if ((prv = sshkey_new(KEY_UNSPEC)) == NULL) {
---- openssh-10.5p1.orig/sshkey.h	2026-08-11 04:22:17.000000000 +0200
-+++ openssh-10.5p1/sshkey.h	2026-09-03 17:52:29.113495487 +0200
+--- openssh-10.6p2.orig/sshkey.h	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/sshkey.h	2026-12-18 23:49:19.895201126 +0100
 @@ -30,6 +30,9 @@
  
  #ifdef WITH_OPENSSL
@@ -1143,7 +1060,7 @@ re-add the configure.ac hunks below; the rest is context drift.
  	/* KEY_ECDSA and KEY_ECDSA_SK */
  	int	 ecdsa_nid;	/* NID of curve */
  	/* libcrypto-backed keys */
-@@ -330,6 +338,7 @@ int	check_rsa_length(const RSA *rsa); /*
+@@ -332,6 +340,7 @@ int	check_rsa_length(const RSA *rsa); /*
  
  #ifndef WITH_OPENSSL
  #undef RSA
@@ -1151,3 +1068,59 @@ re-add the configure.ac hunks below; the rest is context drift.
  #undef EC_KEY
  #undef EC_GROUP
  #undef EC_POINT
+--- openssh-10.6p2.orig/ssh-keyscan.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/ssh-keyscan.c	2026-12-18 23:49:19.892473225 +0100
+@@ -62,6 +62,7 @@ int ssh_port = SSH_DEFAULT_PORT;
+ #define KT_RSA		(1)
+ #define KT_ECDSA	(1<<1)
+ #define KT_ED25519	(1<<2)
++#define KT_DSA		(1<<3)
+ #define KT_ECDSA_SK	(1<<4)
+ #define KT_ED25519_SK	(1<<5)
+ #define KT_MLDSA44_ED25519 (1<<6)
+@@ -239,6 +240,10 @@ keygrab_ssh2(con *c)
+ 	int r;
+ 
+ 	switch (c->c_keytype) {
++	case KT_DSA:
++		myproposal[PROPOSAL_SERVER_HOST_KEY_ALGS] = get_cert ?
++		    "ssh-dss-cert-v01@openssh.com" : "ssh-dss";
++		break;
+ 	case KT_RSA:
+ 		myproposal[PROPOSAL_SERVER_HOST_KEY_ALGS] = get_cert ?
+ 		    "rsa-sha2-512-cert-v01@openssh.com,"
+@@ -747,6 +752,11 @@ main(int argc, char **argv)
+ 				int type = sshkey_type_from_shortname(tname);
+ 
+ 				switch (type) {
++#ifdef WITH_DSA
++				case KEY_DSA:
++					get_keytypes |= KT_DSA;
++					break;
++#endif
+ 				case KEY_ECDSA:
+ 					get_keytypes |= KT_ECDSA;
+ 					break;
+--- openssh-10.6p2.orig/ssh-keysign.c	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/ssh-keysign.c	2026-12-18 23:49:19.892692148 +0100
+@@ -200,6 +200,9 @@ main(int argc, char **argv)
+ 
+ 	i = 0;
+ 	/* XXX This really needs to read sshd_config for the paths */
++#ifdef WITH_DSA
++	key_fd[i++] = open(_PATH_HOST_DSA_KEY_FILE, O_RDONLY);
++#endif
+ 	key_fd[i++] = open(_PATH_HOST_ECDSA_KEY_FILE, O_RDONLY);
+ 	key_fd[i++] = open(_PATH_HOST_ED25519_KEY_FILE, O_RDONLY);
+ 	key_fd[i++] = open(_PATH_HOST_RSA_KEY_FILE, O_RDONLY);
+--- openssh-10.6p2.orig/TODO	2026-11-05 00:57:26.000000000 +0100
++++ openssh-10.6p2/TODO	2026-12-18 23:49:19.887921996 +0100
+@@ -7,7 +7,7 @@ Documentation:
+ 
+ - Install FAQ?
+ 
+-- General FAQ on S/Key, TIS, RSA, RSA2, etc and suggestions on when it
++- General FAQ on S/Key, TIS, RSA, RSA2, DSA, etc and suggestions on when it
+   would be best to use them.
+ 
+ - Create a Documentation/ directory?

@@ -1,0 +1,143 @@
+Adapt the DSA tests copied from openssh 10.0p1 (Source1) to this release: test_helper
+needs benchmarks(), the OPENSSL_HAS_* macros are gone (ECC is always there),
+certificates with no principals no longer match, and ML-DSA keys need the ssh-
+prefix in PubkeyAcceptedAlgorithms.
+
+--- openssh-10.6p2.orig/regress/cert-hostkey.sh
++++ openssh-10.6p2/regress/cert-hostkey.sh
+@@ -244,12 +244,12 @@ test_one() {
+ }
+ 
+ test_one "user-certificate"	failure "-n $HOSTS"
+-test_one "empty principals"	success "-h"
++test_one "empty principals"	failure "-h"
+ test_one "wrong principals"	failure "-h -n foo"
+-test_one "cert not yet valid"	failure "-h -V20300101:20320101"
+-test_one "cert expired"		failure "-h -V19800101:19900101"
+-test_one "cert valid interval"	success "-h -V-1w:+2w"
+-test_one "cert has constraints"	failure "-h -Oforce-command=false"
++test_one "cert not yet valid"	failure "-h -n $HOSTS -V20300101:20320101"
++test_one "cert expired"		failure "-h -n $HOSTS -V19800101:19900101"
++test_one "cert valid interval"	success "-h -n $HOSTS -V-1w:+2w"
++test_one "cert has constraints"	failure "-h -n $HOSTS -Oforce-command=false"
+ 
+ # Check downgrade of cert to raw key when no CA found
+ for ktype in $PLAIN_TYPES ; do
+--- openssh-10.6p2.orig/regress/cert-userkey.sh
++++ openssh-10.6p2/regress/cert-userkey.sh
+@@ -25,7 +25,7 @@ kname() {
+ 	sk-ecdsa-*) n="sk-ecdsa" ;;
+ 	sk-ssh-ed25519*) n="sk-ssh-ed25519" ;;
+ 	# subshell because some seds will add a newline
+-	*) n=$(echo $1 | sed 's/^dsa/ssh-dss/;s/^rsa/ssh-rsa/;s/^ed/ssh-ed/') ;;
++	*) n=$(echo $1 | sed 's/^dsa/ssh-dss/;s/^rsa/ssh-rsa/;s/^ed/ssh-ed/;s/^mldsa/ssh-mldsa/') ;;
+ 	esac
+ 	if [ -z "$rsa" ]; then
+ 		echo "$n*,ssh-ed25519*"
+@@ -347,9 +347,7 @@ test_one "cert expired"		failure "-n ${U
+ test_one "cert valid interval"	success "-n ${USER} -V-1w:+2w"
+ test_one "wrong source-address"	failure "-n ${USER} -Osource-address=10.0.0.0/8"
+ test_one "force-command"	failure "-n ${USER} -Oforce-command=false"
+-
+-# Behaviour is different here: TrustedUserCAKeys doesn't allow empty principals
+-test_one "empty principals"	success "" authorized_keys
++test_one "empty principals"	failure "" authorized_keys
+ test_one "empty principals"	failure "" TrustedUserCAKeys
+ 
+ # Check explicitly-specified principals: an empty principals list in the cert
+--- openssh-10.6p2.orig/regress/unittests/hostkeys/test_iterate.c
++++ openssh-10.6p2/regress/unittests/hostkeys/test_iterate.c
+@@ -6,6 +6,10 @@
+  */
+ 
+ #include "includes.h"
++#ifdef WITH_OPENSSL	/* ECC is unconditional now, these macros are gone */
++# define OPENSSL_HAS_ECC 1
++# define OPENSSL_HAS_NISTP256 1
++#endif
+ 
+ #include <sys/types.h>
+ #include <stdio.h>
+--- openssh-10.6p2.orig/regress/unittests/hostkeys/tests.c
++++ openssh-10.6p2/regress/unittests/hostkeys/tests.c
+@@ -14,3 +14,8 @@ tests(void)
+ 	test_iterate();
+ }
+ 
++
++void
++benchmarks(void)
++{
++}
+--- openssh-10.6p2.orig/regress/unittests/sshkey/test_file.c
++++ openssh-10.6p2/regress/unittests/sshkey/test_file.c
+@@ -6,6 +6,10 @@
+  */
+ 
+ #include "includes.h"
++#ifdef WITH_OPENSSL	/* ECC is unconditional now, these macros are gone */
++# define OPENSSL_HAS_ECC 1
++# define OPENSSL_HAS_NISTP256 1
++#endif
+ 
+ #include <sys/types.h>
+ #include <sys/stat.h>
+--- openssh-10.6p2.orig/regress/unittests/sshkey/test_fuzz.c
++++ openssh-10.6p2/regress/unittests/sshkey/test_fuzz.c
+@@ -6,6 +6,10 @@
+  */
+ 
+ #include "includes.h"
++#ifdef WITH_OPENSSL	/* ECC is unconditional now, these macros are gone */
++# define OPENSSL_HAS_ECC 1
++# define OPENSSL_HAS_NISTP256 1
++#endif
+ 
+ #include <sys/types.h>
+ #include <sys/stat.h>
+--- openssh-10.6p2.orig/regress/unittests/sshkey/test_sshkey.c
++++ openssh-10.6p2/regress/unittests/sshkey/test_sshkey.c
+@@ -6,6 +6,10 @@
+  */
+ 
+ #include "includes.h"
++#ifdef WITH_OPENSSL	/* ECC is unconditional now, these macros are gone */
++# define OPENSSL_HAS_ECC 1
++# define OPENSSL_HAS_NISTP256 1
++#endif
+ 
+ #include <sys/types.h>
+ #include <stdio.h>
+--- openssh-10.6p2.orig/regress/unittests/sshkey/tests.c
++++ openssh-10.6p2/regress/unittests/sshkey/tests.c
+@@ -20,3 +20,8 @@ tests(void)
+ 	sshkey_file_tests();
+ 	sshkey_fuzz_tests();
+ }
++
++void
++benchmarks(void)
++{
++}
+--- openssh-10.6p2.orig/regress/unittests/sshsig/tests.c
++++ openssh-10.6p2/regress/unittests/sshsig/tests.c
+@@ -6,6 +6,10 @@
+  */
+ 
+ #include "includes.h"
++#ifdef WITH_OPENSSL	/* ECC is unconditional now, these macros are gone */
++# define OPENSSL_HAS_ECC 1
++# define OPENSSL_HAS_NISTP256 1
++#endif
+ 
+ #include <sys/types.h>
+ #include <sys/stat.h>
+@@ -142,3 +146,8 @@ tests(void)
+ 	sshbuf_free(msg);
+ 	free(namespace);
+ }
++
++void
++benchmarks(void)
++{
++}

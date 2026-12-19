@@ -3,7 +3,6 @@
 %bcond_without	libedit		# libedit (editline/history support in sftp client)
 %bcond_without	kerberos5	# Kerberos5 support
 %bcond_without	selinux		# SELinux support
-%bcond_without	libseccomp	# use libseccomp for seccomp privsep (requires 3.5 kernel)
 %bcond_with	tests		# test suite
 %bcond_with	tests_conch	# run conch interoperability tests
 
@@ -20,12 +19,15 @@ Summary(pt_BR.UTF-8):	Implementação livre do SSH
 Summary(ru.UTF-8):	OpenSSH - свободная реализация протокола Secure Shell (SSH)
 Summary(uk.UTF-8):	OpenSSH - вільна реалізація протоколу Secure Shell (SSH)
 Name:		openssh-legacy
-Version:	10.5p1
-Release:	5
+Version:	10.6p2
+Release:	1
 License:	BSD
 Group:		Applications/Networking
 Source0:	https://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-%{version}.tar.gz
-# Source0-md5:	a95119f402dfa0166c9dd1237239085c
+# Source0-md5:	24fb1fb2c6ee537582c566dd9ed0e7cb
+# last release that still had the DSA regression and unit tests
+Source1:	https://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.0p1.tar.gz
+# Source1-md5:	689148621a2eaa734497b12bed1c5202
 Patch0:		openssh-no-pty-tests.patch
 Patch1:		openssh-tests-reuseport.patch
 Patch2:		openssh-pam_misc.patch
@@ -35,14 +37,14 @@ Patch13:	openssh-skip-interop-tests.patch
 Patch14:	openssh-bind.patch
 # the whole point of this package: upstream dropped DSA in 10.0
 Patch100:	openssh-dsa.patch
-URL:		http://www.openssh.com/portable.html
+Patch101:	openssh-dsa-tests.patch
+URL:		https://www.openssh.com/portable.html
 BuildRequires:	%{__perl}
 BuildRequires:	autoconf >= 2.50
 BuildRequires:	automake
 %{?with_kerberos5:BuildRequires:	heimdal-devel >= 0.7}
+%{?with_ldns:BuildRequires:	ldns-devel}
 %{?with_libedit:BuildRequires:	libedit-devel}
-BuildRequires:	libfido2-devel >= 1.5.0
-%{?with_libseccomp:BuildRequires:	libseccomp-devel}
 %{?with_selinux:BuildRequires:	libselinux-devel}
 BuildRequires:	openssl-devel >= 1.1.1
 BuildRequires:	pam-devel
@@ -57,11 +59,6 @@ BuildRequires:	zlib-devel >= 1.2.3
 %if %{with tests} && 0%(id -u sshd >/dev/null 2>&1; echo $?)
 BuildRequires:	openssh-server
 %endif
-%if %{with tests} && %{with libseccomp}
-# libseccomp based sandbox requires NO_NEW_PRIVS prctl flag
-BuildRequires:	uname(release) >= 3.5
-%endif
-Requires:	zlib >= 1.2.3
 BuildRoot:	%{tmpdir}/%{name}-%{version}-root-%(id -u -n)
 
 %define		_sysconfdir	/etc/ssh
@@ -194,7 +191,7 @@ Summary(pt_BR.UTF-8):	Clientes do OpenSSH
 Summary(ru.UTF-8):	OpenSSH - клиенты протокола Secure Shell
 Summary(uk.UTF-8):	OpenSSH - клієнти протоколу Secure Shell
 Group:		Applications/Networking
-%requires_eq_to	openssl%{?_isa}	openssl-devel
+%requires_eq_to openssl%{?_isa} openssl-devel
 
 %description clients
 Ssh (Secure Shell) a program for logging into a remote machine and for
@@ -241,8 +238,7 @@ Ssh (Secure Shell) - це програма для "заходу" (login) до в
 зашифрованих з'єднань з серверами SSH.
 
 %prep
-%setup -q -n openssh-%{version}
-#%%patch -P100 -p1
+%setup -q -n openssh-%{version} %{?with_tests:-a1}
 
 %patch -P0 -p1
 %patch -P1 -p1
@@ -253,6 +249,15 @@ Ssh (Secure Shell) - це програма для "заходу" (login) до в
 
 %patch -P14 -p1
 %patch -P100 -p1
+%if %{with tests}
+for t in agent cert-hostkey cert-userkey hostbased keytype knownhosts-command krl limit-keytype sshcfgparse; do
+	cp -a openssh-10.0p1/regress/$t.sh regress
+done
+for t in hostkeys sshkey sshsig; do
+	cp -a openssh-10.0p1/regress/unittests/$t regress/unittests
+done
+%patch -P101 -p1
+%endif
 
 # hack since arc4random from openbsd-compat needs symbols from libssh and vice versa
 sed -i -e 's#-lssh -lopenbsd-compat#-lssh -lopenbsd-compat -lssh -lopenbsd-compat#g' Makefile*
@@ -283,18 +288,14 @@ CPPFLAGS="%{rpmcppflags} -std=gnu99"
 	--with-pid-dir=%{_localstatedir}/run \
 	--with-privsep-path=%{_privsepdir} \
 	--with-privsep-user=sshd \
-	--with-security-key-builtin \
+	--disable-security-key \
 	%{?with_selinux:--with-selinux} \
-%if %{with libseccomp}
 	--with-sandbox=seccomp_filter \
-%else
-	--with-sandbox=rlimit \
-%endif
 	--with-xauth=%{_bindir}/xauth
 
 # scp/sftp exec ssh as their transport; the system one has no DSA,
 # which is the only reason this package exists
-%{__make} ssh scp sftp ssh-keygen ssh-keyscan ssh-keysign \
+%{__make} ssh scp sftp ssh-keygen ssh-keyscan \
 	SSH_PROGRAM=%{_bindir}/ssh-legacy
 
 %if %{with tests}
@@ -309,9 +310,9 @@ CPPFLAGS="%{rpmcppflags} -std=gnu99"
 %install
 rm -rf $RPM_BUILD_ROOT
 
-install -d $RPM_BUILD_ROOT{%{_bindir},%{_mandir}/man{1,8}}
+install -d $RPM_BUILD_ROOT{%{_bindir},%{_mandir}/man1}
 
-for bin in ssh scp sftp ssh-keygen ssh-keyscan ssh-keysign; do
+for bin in ssh scp sftp ssh-keygen ssh-keyscan; do
 	cp -a ${bin} $RPM_BUILD_ROOT%{_bindir}/${bin}-legacy
 done
 for man1 in ssh scp sftp ssh-keygen ssh-keyscan; do
@@ -319,16 +320,8 @@ for man1 in ssh scp sftp ssh-keygen ssh-keyscan; do
 	cp -a ${man}.1 $RPM_BUILD_ROOT%{_mandir}/man1/${man}-legacy.1
 done
 
-cp -a ssh-keysign.8 $RPM_BUILD_ROOT%{_mandir}/man8/ssh-keysign-legacy.8
-
 %clean
 rm -rf $RPM_BUILD_ROOT
-
-%post clients
-%env_update
-
-%postun clients
-%env_update
 
 %files clients
 %defattr(644,root,root,755)
@@ -336,11 +329,9 @@ rm -rf $RPM_BUILD_ROOT
 %attr(755,root,root) %{_bindir}/sftp-legacy
 %attr(755,root,root) %{_bindir}/ssh-keygen-legacy
 %attr(755,root,root) %{_bindir}/ssh-keyscan-legacy
-%attr(755,root,root) %{_bindir}/ssh-keysign-legacy
 %attr(755,root,root) %{_bindir}/ssh-legacy
 %{_mandir}/man1/scp-legacy.1*
 %{_mandir}/man1/sftp-legacy.1*
 %{_mandir}/man1/ssh-keygen-legacy.1*
 %{_mandir}/man1/ssh-keyscan-legacy.1*
 %{_mandir}/man1/ssh-legacy.1*
-%{_mandir}/man8/ssh-keysign-legacy.8*
